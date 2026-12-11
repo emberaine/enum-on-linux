@@ -12,18 +12,6 @@
 
 #define SHIM_MAGIC ((ULONG_PTR)0x5348494DULL)
 
-static void shim_log(const char *msg, int a, int b) {
-    HANDLE hf = CreateFileA("shim_proxy_traffic.log", FILE_APPEND_DATA, FILE_SHARE_READ,
-                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hf != INVALID_HANDLE_VALUE) {
-        char buf[128];
-        int len = wsprintfA(buf, "%s a=%d b=%d\r\n", msg, a, b);
-        DWORD w;
-        WriteFile(hf, buf, len, &w, NULL);
-        CloseHandle(hf);
-    }
-}
-
 typedef struct _SHIM_CTX {
     SSL *ssl;
     BIO *net_bio;
@@ -183,7 +171,6 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
             ptsExpiry->HighPart = 0x7FFFFFFF;
         }
 
-        shim_log("accept", hs, sslErr);
         if (hs == 1 || SSL_is_init_finished(sctx->ssl)) return SEC_E_OK;
         if (sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE) {
             return SEC_I_CONTINUE_NEEDED;
@@ -224,7 +211,6 @@ SECURITY_STATUS SEC_ENTRY Shim_DecryptMessage(
         }
 
         size_t leftover = BIO_ctrl_pending(sctx->net_bio);
-        shim_log("decrypt", total, (int)leftover);
         if (total <= 0) {
             int err = SSL_get_error(sctx->ssl, total);
             HeapFree(GetProcessHeap(), 0, tmp);
@@ -289,7 +275,6 @@ SECURITY_STATUS SEC_ENTRY Shim_EncryptMessage(
         BYTE *enc = (BYTE *)HeapAlloc(GetProcessHeap(), 0, pending);
         if (!enc) return SEC_E_INSUFFICIENT_MEMORY;
         int n = BIO_read(sctx->net_bio, enc, (int)pending);
-        shim_log("encrypt", (int)dataBuf->cbBuffer, n);
 
         int pos = 0;
         if (hdrBuf && hdrBuf->pvBuffer && hdrBuf->cbBuffer > 0) {
@@ -353,9 +338,9 @@ SECURITY_STATUS SEC_ENTRY Shim_QueryContextAttributesW(
 {
     if (phContext && phContext->dwUpper == SHIM_MAGIC && ulAttribute == SECPKG_ATTR_STREAM_SIZES && pBuffer) {
         SecPkgContext_StreamSizes *sz = (SecPkgContext_StreamSizes *)pBuffer;
-        sz->cbHeader = 64;
-        sz->cbTrailer = 64;
-        sz->cbMaximumMessage = 16384;
+        sz->cbHeader = 1024;
+        sz->cbTrailer = 1024;
+        sz->cbMaximumMessage = 65536;
         sz->cBuffers = 4;
         sz->cbBlockSize = 16;
         return SEC_E_OK;
