@@ -15,10 +15,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install MinGW-w64
+      - name: Install MinGW-w64 and MSYS2 OpenSSL
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zstd curl
+          PKG_URL=$(curl -sL "https://msys2.org" | grep -oE 'mingw-w64-x86_64-openssl-[0-9][^"]+\.pkg\.tar\.zst' | grep -v '\.sig' | tail -n 1)
+          curl -sL "https://msys2.org{PKG_URL}" -o openssl.pkg.tar.zst
+          mkdir -p /tmp/mingw-openssl
+          tar --use-compress-program=unzstd -xf openssl.pkg.tar.zst -C /tmp/mingw-openssl
 
       - name: Generate self-contained forwarders and compile DLLs
         run: |
@@ -26,19 +30,23 @@ jobs:
             DLL_NAME=$1
             LIB_PATH=$2
             SHIM_C=$3
-            INTERCEPT_FN=$4
-            SHIM_FN=$5
+            INTERCEPT_LIST=$4
+            EXTRA_FLAGS=$5
             EXTRA_LIBS=$6
 
             echo "LIBRARY ${DLL_NAME}.dll" > ${DLL_NAME}.def
             echo "EXPORTS" >> ${DLL_NAME}.def
-            echo "  ${INTERCEPT_FN}=${SHIM_FN}" >> ${DLL_NAME}.def
+            for pair in $INTERCEPT_LIST; do
+              echo "  $pair" >> ${DLL_NAME}.def
+            done
+
+            EXCL_REGEX=$(echo "$INTERCEPT_LIST" | tr ' ' '\n' | cut -d= -f1 | paste -sd'|' -)
 
             x86_64-w64-mingw32-objdump -t "$LIB_PATH" | \
               grep "__imp_" | \
               sed 's/.*__imp_//' | \
               grep -E "^[A-Za-z0-9_]+$" | \
-              grep -v "^${INTERCEPT_FN}$" | \
+              grep -vE "^(${EXCL_REGEX})$" | \
               sort -u > ${DLL_NAME}_exports.txt
 
             COUNT=$(wc -l < ${DLL_NAME}_exports.txt)
@@ -81,11 +89,22 @@ jobs:
           EOF
 
             x86_64-w64-mingw32-gcc -shared -O2 -s -Wno-incompatible-pointer-types \
-              "$SHIM_C" ${DLL_NAME}_fwd.c ${DLL_NAME}.def -o ${DLL_NAME}.dll $EXTRA_LIBS
+              $EXTRA_FLAGS "$SHIM_C" ${DLL_NAME}_fwd.c ${DLL_NAME}.def -o ${DLL_NAME}.dll $EXTRA_LIBS
           }
 
-          build_shim "crypt32" "/usr/x86_64-w64-mingw32/lib/libcrypt32.a" "crypt32_shim.c" "CertCreateSelfSignCertificate" "Shim_CertCreateSelfSignCertificate" "-ladvapi32"
-          build_shim "secur32" "/usr/x86_64-w64-mingw32/lib/libsecur32.a" "secur32_shim.c" "AcquireCredentialsHandleW" "Shim_AcquireCredentialsHandleW" ""
+          build_shim "crypt32" \
+            "/usr/x86_64-w64-mingw32/lib/libcrypt32.a" \
+            "crypt32_shim.c" \
+            "CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" \
+            "" \
+            "-ladvapi32"
+
+          build_shim "secur32" \
+            "/usr/x86_64-w64-mingw32/lib/libsecur32.a" \
+            "secur32_shim.c" \
+            "AcquireCredentialsHandleW=Shim_AcquireCredentialsHandleW AcceptSecurityContext=Shim_AcceptSecurityContext DecryptMessage=Shim_DecryptMessage EncryptMessage=Shim_EncryptMessage DeleteSecurityContext=Shim_DeleteSecurityContext QueryContextAttributesW=Shim_QueryContextAttributesW" \
+            "-I/tmp/mingw-openssl/mingw64/include" \
+            "-L/tmp/mingw-openssl/mingw64/lib -Wl,-Bstatic -lssl -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32 -ladvapi32"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
