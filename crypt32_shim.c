@@ -42,8 +42,8 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     HCRYPTKEY hKey = 0;
     WCHAR container[] = L"EnumWineShimContainer";
 
-    CryptAcquireContextW(&hProv, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
-    if (!CryptAcquireContextW(&hProv, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) {
+        CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_DELETEKEYSET);
+    if (!CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_NEWKEYSET)) {
         return NULL;
     }
     if (!CryptGenKey(hProv, AT_SIGNATURE, (2048 << 16) | CRYPT_EXPORTABLE, &hKey)) {
@@ -58,7 +58,7 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     CryptDestroyKey(hKey);
 
     ctx = pReal(hProv, pSubjectIssuerBlob, 0, NULL,
-                pSignatureAlgorithm, pStartTime, pEndTime, pExtensions);
+            NULL, pStartTime, pEndTime, pExtensions);
     if (!ctx) {
         DWORD err = GetLastError();
         CryptReleaseContext(hProv, 0);
@@ -70,16 +70,17 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     PFN_CertSetCertificateContextProperty pSetProp =
         (PFN_CertSetCertificateContextProperty)GetProcAddress(hReal, "CertSetCertificateContextProperty");
     if (pSetProp) {
-        WCHAR provBuf[] = L"Microsoft Enhanced RSA and AES Cryptographic Provider";
+        WCHAR provBuf[] = L"Microsoft Enhanced Cryptographic Provider v1.0";
         CRYPT_KEY_PROV_INFO kpi;
         ZeroMemory(&kpi, sizeof(kpi));
         kpi.pwszContainerName = container;
         kpi.pwszProvName = provBuf;
-        kpi.dwProvType = PROV_RSA_AES;
+        kpi.dwProvType = PROV_RSA_FULL;
         kpi.dwKeySpec = AT_KEYEXCHANGE;
-        pSetProp(ctx, CERT_KEY_PROV_HANDLE_PROP_ID, 0, &hProv);
         pSetProp(ctx, CERT_KEY_PROV_INFO_PROP_ID, 0, &kpi);
     }
 
+    CryptReleaseContext(hProv, 0);
     return ctx;
 }
+
