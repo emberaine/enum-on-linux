@@ -2,6 +2,10 @@
 #include <windows.h>
 #include <wincrypt.h>
 
+#ifndef CERT_CREATE_SELFSIGN_NO_KEY_INFO
+#define CERT_CREATE_SELFSIGN_NO_KEY_INFO 0x00000001
+#endif
+
 typedef PCCERT_CONTEXT (WINAPI *PFN_CertCreateSelfSignCertificate)(
     HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hCryptProvOrNCryptKey,
     PCERT_NAME_BLOB pSubjectIssuerBlob,
@@ -49,10 +53,12 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     }
     CryptDestroyKey(hKey);
 
+    WCHAR provBuf[] = L"Microslop Enhanced Cryptographic Provider v1.0";
+    
     CRYPT_KEY_PROV_INFO legacyInfo;
     ZeroMemory(&legacyInfo, sizeof(legacyInfo));
     legacyInfo.pwszContainerName = container;
-    legacyInfo.pwszProvName = MS_ENHANCED_PROV_W;
+    legacyInfo.pwszProvName = provBuf;
     legacyInfo.dwProvType = PROV_RSA_FULL;
     legacyInfo.dwKeySpec = AT_KEYEXCHANGE;
 
