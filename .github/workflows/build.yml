@@ -25,11 +25,14 @@ jobs:
           echo "LIBRARY crypt32.dll" > crypt32_shim.def
           echo "EXPORTS" >> crypt32_shim.def
           echo "  CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" >> crypt32_shim.def
-          x86_64-w64-mingw32-strings /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
-            grep -E "^(Cert|Crypt|PFX|I_Crypt)[A-Za-z0-9_]+$" | \
+          x86_64-w64-mingw32-objdump -t /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
+            grep "__imp_" | \
+            sed 's/.*__imp_//' | \
+            grep -E "^[A-Za-z0-9_]+$" | \
             grep -v "^CertCreateSelfSignCertificate$" | \
             sort -u | \
             awk '{print "  " $1 "=C:\\windows\\system32\\crypt32." $1}' >> crypt32_shim.def
+
 
 
       - name: Compile crypt32.dll
