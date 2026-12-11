@@ -57,12 +57,31 @@ SECURITY_STATUS SEC_ENTRY Shim_AcquireCredentialsHandleW(
        SECURITY_STATUS rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
                                pAuthData, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
 
-    if (rc == (SECURITY_STATUS)0x80090304 && (fCredentialUse & 1) && pAuthData) {
+        if (rc == (SECURITY_STATUS)0x80090304 && (fCredentialUse & 1) && pAuthData) {
         SCHANNEL_CRED v4 = *(SCHANNEL_CRED*)pAuthData;
         v4.grbitEnabledProtocols = 0;
-        rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
+        rc = pReal(pszPrincipal, pszPackage, 3 /* SECPKG_CRED_BOTH */, pvLogonId,
                    &v4, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
+
+        if (rc != 0 && v4.cCreds > 0 && v4.paCred && v4.paCred[0]) {
+            HMODULE hC32 = LoadLibraryW(L"C:\\windows\\system32\\crypt32.dll");
+            typedef BOOL (WINAPI *PFN_Capk)(PCCERT_CONTEXT, DWORD, void*, ULONG_PTR*, DWORD*, BOOL*);
+            PFN_Capk pCapk = hC32 ? (PFN_Capk)GetProcAddress(hC32, "CryptAcquireCertificatePrivateKey") : NULL;
+            ULONG_PTR hKey = 0; DWORD spec = 0; BOOL freeKey = FALSE;
+            BOOL ok = pCapk ? pCapk(v4.paCred[0], 0x40 /* CRYPT_ACQUIRE_SILENT_FLAG */, NULL, &hKey, &spec, &freeKey) : FALSE;
+            DWORD capkErr = GetLastError();
+            HANDLE hf = CreateFileA("shim_secur32.log", FILE_APPEND_DATA, FILE_SHARE_READ,
+                                    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (hf != INVALID_HANDLE_VALUE) {
+                char buf[160];
+                int len = wsprintfA(buf, "capk_ok=%d spec=%u capkErr=0x%x (%u)\r\n", ok, spec, capkErr, capkErr);
+                DWORD written;
+                WriteFile(hf, buf, len, &written, NULL);
+                CloseHandle(hf);
+            }
+        }
     }
+
 
 
     if (rc != 0 || (fCredentialUse & 1)) {
