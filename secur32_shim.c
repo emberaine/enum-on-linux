@@ -12,6 +12,18 @@
 
 #define SHIM_MAGIC ((ULONG_PTR)0x5348494DULL)
 
+static void shim_log(const char *msg, int a, int b) {
+    HANDLE hf = CreateFileA("shim_proxy_traffic.log", FILE_APPEND_DATA, FILE_SHARE_READ,
+                            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        char buf[128];
+        int len = wsprintfA(buf, "%s a=%d b=%d\r\n", msg, a, b);
+        DWORD w;
+        WriteFile(hf, buf, len, &w, NULL);
+        CloseHandle(hf);
+    }
+}
+
 typedef struct _SHIM_CTX {
     SSL *ssl;
     BIO *net_bio;
@@ -37,7 +49,7 @@ static SSL_CTX *create_ephemeral_server_ctx(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) return NULL;
 
-    /* Clamp to TLS 1.2 so record sizes match Schannel StreamSizes (no TLS 1.3 Post-Handshake tickets) */
+    /* Clamp to TLS 1.2 so record sizes match Schannel StreamSizes */
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
     SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);
 
@@ -157,7 +169,6 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
             }
         }
 
-        /* Report any leftover post-handshake bytes via SECBUFFER_EXTRA */
         PSecBuffer extraBuf = find_buf(pInput, SECBUFFER_EMPTY);
         size_t leftover = BIO_ctrl_pending(sctx->net_bio);
         if ((hs == 1 || SSL_is_init_finished(sctx->ssl)) && leftover > 0 && extraBuf) {
@@ -172,6 +183,7 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
             ptsExpiry->HighPart = 0x7FFFFFFF;
         }
 
+        shim_log("accept", hs, sslErr);
         if (hs == 1 || SSL_is_init_finished(sctx->ssl)) return SEC_E_OK;
         if (sslErr == SSL_ERROR_WANT_READ || sslErr == SSL_ERROR_WANT_WRITE) {
             return SEC_I_CONTINUE_NEEDED;
@@ -212,10 +224,10 @@ SECURITY_STATUS SEC_ENTRY Shim_DecryptMessage(
         }
 
         size_t leftover = BIO_ctrl_pending(sctx->net_bio);
+        shim_log("decrypt", total, (int)leftover);
         if (total <= 0) {
             int err = SSL_get_error(sctx->ssl, total);
             HeapFree(GetProcessHeap(), 0, tmp);
-            /* Restore unconsumed bytes if incomplete TLS record */
             if (leftover > 0) BIO_reset(sctx->net_bio);
             if (err == SSL_ERROR_ZERO_RETURN) return SEC_I_CONTEXT_EXPIRED;
             return SEC_E_INCOMPLETE_MESSAGE;
@@ -226,7 +238,6 @@ SECURITY_STATUS SEC_ENTRY Shim_DecryptMessage(
         dataBuf->cbBuffer = (ULONG)total;
         HeapFree(GetProcessHeap(), 0, tmp);
 
-        /* Clear stream headers/trailers and report any trailing unread TLS record in SECBUFFER_EXTRA */
         PSecBuffer extraSlot = NULL;
         for (ULONG i = 0; i < pMessage->cBuffers; i++) {
             ULONG t = pMessage->pBuffers[i].BufferType & ~SECBUFFER_ATTRMASK;
@@ -278,8 +289,8 @@ SECURITY_STATUS SEC_ENTRY Shim_EncryptMessage(
         BYTE *enc = (BYTE *)HeapAlloc(GetProcessHeap(), 0, pending);
         if (!enc) return SEC_E_INSUFFICIENT_MEMORY;
         int n = BIO_read(sctx->net_bio, enc, (int)pending);
+        shim_log("encrypt", (int)dataBuf->cbBuffer, n);
 
-        /* Safely distribute ciphertext across Header, Data, and Trailer without overflowing any buffer */
         int pos = 0;
         if (hdrBuf && hdrBuf->pvBuffer && hdrBuf->cbBuffer > 0) {
             int copy = (n - pos < (int)hdrBuf->cbBuffer) ? (n - pos) : (int)hdrBuf->cbBuffer;
