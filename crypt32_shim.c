@@ -42,8 +42,8 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     HCRYPTKEY hKey = 0;
     WCHAR container[] = L"EnumWineShimContainer";
 
-    CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_DELETEKEYSET);
-    if (!CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_NEWKEYSET)) {
+    CryptAcquireContextW(&hProv, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_DELETEKEYSET);
+    if (!CryptAcquireContextW(&hProv, container, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) {
         return NULL;
     }
     if (!CryptGenKey(hProv, AT_SIGNATURE, (2048 << 16) | CRYPT_EXPORTABLE, &hKey)) {
