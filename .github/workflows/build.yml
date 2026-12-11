@@ -10,19 +10,23 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install MinGW-w64 and MSYS2 OpenSSL
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zstd curl
-          PKG_URL=$(curl -sL "https://msys2.org" | grep -oE 'mingw-w64-x86_64-openssl-[0-9][^"]+\.pkg\.tar\.zst' | grep -v '\.sig' | tail -n 1)
-          curl -sL "https://msys2.org{PKG_URL}" -o openssl.pkg.tar.zst
-          mkdir -p /tmp/mingw-openssl
-          tar --use-compress-program=unzstd -xf openssl.pkg.tar.zst -C /tmp/mingw-openssl
+      - name: Setup MSYS2 MinGW-w64 and OpenSSL
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-openssl
 
       - name: Generate self-contained forwarders and compile DLLs
         run: |
@@ -31,8 +35,7 @@ jobs:
             LIB_PATH=$2
             SHIM_C=$3
             INTERCEPT_LIST=$4
-            EXTRA_FLAGS=$5
-            EXTRA_LIBS=$6
+            EXTRA_LIBS=$5
 
             echo "LIBRARY ${DLL_NAME}.dll" > ${DLL_NAME}.def
             echo "EXPORTS" >> ${DLL_NAME}.def
@@ -42,7 +45,7 @@ jobs:
 
             EXCL_REGEX=$(echo "$INTERCEPT_LIST" | tr ' ' '\n' | cut -d= -f1 | paste -sd'|' -)
 
-            x86_64-w64-mingw32-objdump -t "$LIB_PATH" | \
+            objdump -t "$LIB_PATH" | \
               grep "__imp_" | \
               sed 's/.*__imp_//' | \
               grep -E "^[A-Za-z0-9_]+$" | \
@@ -88,23 +91,21 @@ jobs:
           }
           EOF
 
-            x86_64-w64-mingw32-gcc -shared -O2 -s -Wno-incompatible-pointer-types \
-              $EXTRA_FLAGS "$SHIM_C" ${DLL_NAME}_fwd.c ${DLL_NAME}.def -o ${DLL_NAME}.dll $EXTRA_LIBS
+            gcc -shared -O2 -s -Wno-incompatible-pointer-types \
+              "$SHIM_C" ${DLL_NAME}_fwd.c ${DLL_NAME}.def -o ${DLL_NAME}.dll $EXTRA_LIBS
           }
 
           build_shim "crypt32" \
-            "/usr/x86_64-w64-mingw32/lib/libcrypt32.a" \
+            "/mingw64/lib/libcrypt32.a" \
             "crypt32_shim.c" \
             "CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" \
-            "" \
             "-ladvapi32"
 
           build_shim "secur32" \
-            "/usr/x86_64-w64-mingw32/lib/libsecur32.a" \
+            "/mingw64/lib/libsecur32.a" \
             "secur32_shim.c" \
             "AcquireCredentialsHandleW=Shim_AcquireCredentialsHandleW AcceptSecurityContext=Shim_AcceptSecurityContext DecryptMessage=Shim_DecryptMessage EncryptMessage=Shim_EncryptMessage DeleteSecurityContext=Shim_DeleteSecurityContext QueryContextAttributesW=Shim_QueryContextAttributesW" \
-            "-I/tmp/mingw-openssl/mingw64/include" \
-            "-L/tmp/mingw-openssl/mingw64/lib -Wl,-Bstatic -lssl -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32 -ladvapi32"
+            "-Wl,-Bstatic -lssl -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32 -ladvapi32"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
