@@ -53,18 +53,16 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     }
     CryptDestroyKey(hKey);
 
-    WCHAR provBuf[] = L"Microsoft Enhanced Cryptographic Provider v1.0";
-    
-    CRYPT_KEY_PROV_INFO legacyInfo;
-    ZeroMemory(&legacyInfo, sizeof(legacyInfo));
-    legacyInfo.pwszContainerName = container;
-    legacyInfo.pwszProvName = provBuf;
-    legacyInfo.dwProvType = PROV_RSA_FULL;
-    legacyInfo.dwKeySpec = AT_KEYEXCHANGE;
-
-    ctx = pReal(hProv, pSubjectIssuerBlob, dwFlags & ~CERT_CREATE_SELFSIGN_NO_KEY_INFO,
-                &legacyInfo, pSignatureAlgorithm, pStartTime, pEndTime, pExtensions);
+    ctx = pReal(hProv, pSubjectIssuerBlob, 0, NULL,
+                pSignatureAlgorithm, pStartTime, pEndTime, pExtensions);
+    if (!ctx) {
+        DWORD err = GetLastError();
+        CryptReleaseContext(hProv, 0);
+        SetLastError(err ? err : 1004);
+        return NULL;
+    }
 
     CryptReleaseContext(hProv, 0);
     return ctx;
 }
+
