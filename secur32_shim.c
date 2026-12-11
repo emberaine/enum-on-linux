@@ -54,6 +54,25 @@ SECURITY_STATUS SEC_ENTRY Shim_AcquireCredentialsHandleW(
                      &v4, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
     }
 
-    return pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
-                 pAuthData, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
+        SECURITY_STATUS rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
+                               pAuthData, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
+
+    if (rc != 0 || (fCredentialUse & 1)) {
+        HANDLE hf = CreateFileA("shim_secur32.log", FILE_APPEND_DATA, FILE_SHARE_READ,
+                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf != INVALID_HANDLE_VALUE) {
+            char buf[256];
+            DWORD ver = pAuthData ? *(DWORD*)pAuthData : 0;
+            DWORD cCreds = (pAuthData && ver >= 4) ? ((SCHANNEL_CRED*)pAuthData)->cCreds : 0;
+            DWORD flags = (pAuthData && ver >= 4) ? ((SCHANNEL_CRED*)pAuthData)->dwFlags : 0;
+            DWORD protos = (pAuthData && ver >= 4) ? ((SCHANNEL_CRED*)pAuthData)->grbitEnabledProtocols : 0;
+            int len = wsprintfA(buf, "use=0x%x ver=%u cCreds=%u flags=0x%x protos=0x%x rc=0x%x (%d)\r\n",
+                                fCredentialUse, ver, cCreds, flags, protos, (unsigned)rc, (int)rc);
+            DWORD written;
+            WriteFile(hf, buf, len, &written, NULL);
+            CloseHandle(hf);
+        }
+    }
+    return rc;
+
 }
