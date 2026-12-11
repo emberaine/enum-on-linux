@@ -26,32 +26,52 @@ jobs:
           echo "EXPORTS" >> crypt32_shim.def
           echo "  CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" >> crypt32_shim.def
 
-          cat << 'EOF' > forwarders.c
-          #define WIN32_LEAN_AND_MEAN
-          #include <windows.h>
-
-          static HMODULE get_real_crypt32(void) {
-              static HMODULE h = NULL;
-              if (!h) h = LoadLibraryW(L"C:\\windows\\system32\\crypt32.dll");
-              return h;
-          }
-          EOF
-
           x86_64-w64-mingw32-objdump -t /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
             grep "__imp_" | \
             sed 's/.*__imp_//' | \
             grep -E "^[A-Za-z0-9_]+$" | \
             grep -v "^CertCreateSelfSignCertificate$" | \
-            sort -u | while read -r fn; do
-              echo "  $fn=fwd_$fn" >> crypt32_shim.def
-              cat << EOF >> forwarders.c
+            sort -u > exports.txt
+
+          COUNT=$(wc -l < exports.txt)
+
+          cat << EOF > forwarders.c
+          #define WIN32_LEAN_AND_MEAN
+          #include <windows.h>
+
+          void *fwd_table[$COUNT];
+          static const char *fwd_names[$COUNT] = {
+          EOF
+
+          awk '{print "    \"" $1 "\","}' exports.txt >> forwarders.c
+          echo "};" >> forwarders.c
+
+          IDX=0
+          while read -r fn; do
+            echo "  $fn=fwd_$fn" >> crypt32_shim.def
+            cat << EOF >> forwarders.c
           __attribute__((naked)) void fwd_$fn(void) {
-              static void *fn_ptr = NULL;
-              if (!fn_ptr) fn_ptr = (void*)GetProcAddress(get_real_crypt32(), "$fn");
-              __asm__ volatile ("jmp *%0" : : "r"(fn_ptr));
+              __asm__ volatile ("jmp *fwd_table+$((IDX * 8))(%%rip)" ::: "memory");
           }
           EOF
-            done
+            IDX=$((IDX + 1))
+          done < exports.txt
+
+          cat << EOF >> forwarders.c
+          BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
+              if (reason == DLL_PROCESS_ATTACH) {
+                  DisableThreadLibraryCalls(hinst);
+                  HMODULE h = LoadLibraryW(L"C:\\\\windows\\\\system32\\\\crypt32.dll");
+                  if (h) {
+                      for (int i = 0; i < $COUNT; i++) {
+                          fwd_table[i] = (void*)GetProcAddress(h, fwd_names[i]);
+                      }
+                  }
+              }
+              return TRUE;
+          }
+          EOF
+
 
       - name: Compile crypt32.dll
         run: |
