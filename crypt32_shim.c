@@ -46,7 +46,11 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     if (!CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_NEWKEYSET)) {
         return NULL;
     }
-
+    if (!CryptGenKey(hProv, AT_SIGNATURE, (2048 << 16) | CRYPT_EXPORTABLE, &hKey)) {
+        CryptReleaseContext(hProv, 0);
+        return NULL;
+    }
+    CryptDestroyKey(hKey);
     if (!CryptGenKey(hProv, AT_KEYEXCHANGE, (2048 << 16) | CRYPT_EXPORTABLE, &hKey)) {
         CryptReleaseContext(hProv, 0);
         return NULL;
