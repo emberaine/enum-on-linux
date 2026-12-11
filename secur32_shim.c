@@ -54,8 +54,16 @@ SECURITY_STATUS SEC_ENTRY Shim_AcquireCredentialsHandleW(
                      &v4, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
     }
 
-        SECURITY_STATUS rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
+       SECURITY_STATUS rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
                                pAuthData, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
+
+    if (rc == (SECURITY_STATUS)0x80090304 && (fCredentialUse & 1) && pAuthData) {
+        SCHANNEL_CRED v4 = *(SCHANNEL_CRED*)pAuthData;
+        v4.grbitEnabledProtocols = 0;
+        rc = pReal(pszPrincipal, pszPackage, fCredentialUse, pvLogonId,
+                   &v4, pGetKeyFn, pvGetKeyArgument, phCredential, ptsExpiry);
+    }
+
 
     if (rc != 0 || (fCredentialUse & 1)) {
         HANDLE hf = CreateFileA("shim_secur32.log", FILE_APPEND_DATA, FILE_SHARE_READ,
