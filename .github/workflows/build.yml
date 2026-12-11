@@ -105,7 +105,7 @@ jobs:
             "/mingw64/lib/libsecur32.a" \
             "secur32_shim.c" \
             "AcquireCredentialsHandleW=Shim_AcquireCredentialsHandleW AcceptSecurityContext=Shim_AcceptSecurityContext DecryptMessage=Shim_DecryptMessage EncryptMessage=Shim_EncryptMessage DeleteSecurityContext=Shim_DeleteSecurityContext QueryContextAttributesW=Shim_QueryContextAttributesW" \
-            "-Wl,-Bstatic -lssl -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32 -ladvapi32"
+            "-Wl,-Bstatic -lssl -lcrypto -Wl,-Bdynamic -lws2_32 -lcrypt32 -ladvapi32 -lbcrypt"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
