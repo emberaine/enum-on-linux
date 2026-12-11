@@ -77,9 +77,9 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
         kpi.pwszProvName = provBuf;
         kpi.dwProvType = PROV_RSA_AES;
         kpi.dwKeySpec = AT_KEYEXCHANGE;
+        pSetProp(ctx, CERT_KEY_PROV_HANDLE_PROP_ID, 0, &hProv);
         pSetProp(ctx, CERT_KEY_PROV_INFO_PROP_ID, 0, &kpi);
     }
 
-    CryptReleaseContext(hProv, 0);
     return ctx;
 }
