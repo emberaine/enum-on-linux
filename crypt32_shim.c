@@ -1,0 +1,64 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wincrypt.h>
+
+typedef PCCERT_CONTEXT (WINAPI *PFN_CertCreateSelfSignCertificate)(
+    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hCryptProvOrNCryptKey,
+    PCERT_NAME_BLOB pSubjectIssuerBlob,
+    DWORD dwFlags,
+    PCRYPT_KEY_PROV_INFO pKeyProvInfo,
+    PCRYPT_ALGORITHM_IDENTIFIER pSignatureAlgorithm,
+    PSYSTEMTIME pStartTime,
+    PSYSTEMTIME pEndTime,
+    PCERT_EXTENSIONS pExtensions
+);
+
+PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
+    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE hCryptProvOrNCryptKey,
+    PCERT_NAME_BLOB pSubjectIssuerBlob,
+    DWORD dwFlags,
+    PCRYPT_KEY_PROV_INFO pKeyProvInfo,
+    PCRYPT_ALGORITHM_IDENTIFIER pSignatureAlgorithm,
+    PSYSTEMTIME pStartTime,
+    PSYSTEMTIME pEndTime,
+    PCERT_EXTENSIONS pExtensions)
+{
+    HMODULE hReal = LoadLibraryW(L"C:\\windows\\system32\\crypt32.dll");
+    if (!hReal) return NULL;
+
+    PFN_CertCreateSelfSignCertificate pReal =
+        (PFN_CertCreateSelfSignCertificate)GetProcAddress(hReal, "CertCreateSelfSignCertificate");
+    if (!pReal) return NULL;
+
+    PCCERT_CONTEXT ctx = pReal(hCryptProvOrNCryptKey, pSubjectIssuerBlob, dwFlags,
+                               pKeyProvInfo, pSignatureAlgorithm, pStartTime, pEndTime, pExtensions);
+    if (ctx) return ctx;
+
+    HCRYPTPROV hProv = 0;
+    HCRYPTKEY hKey = 0;
+    WCHAR container[] = L"EnumWineShimContainer";
+
+    CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_DELETEKEYSET);
+    if (!CryptAcquireContextW(&hProv, container, MS_ENHANCED_PROV_W, PROV_RSA_FULL, CRYPT_NEWKEYSET)) {
+        return NULL;
+    }
+
+    if (!CryptGenKey(hProv, AT_KEYEXCHANGE, (2048 << 16) | CRYPT_EXPORTABLE, &hKey)) {
+        CryptReleaseContext(hProv, 0);
+        return NULL;
+    }
+    CryptDestroyKey(hKey);
+
+    CRYPT_KEY_PROV_INFO legacyInfo;
+    ZeroMemory(&legacyInfo, sizeof(legacyInfo));
+    legacyInfo.pwszContainerName = container;
+    legacyInfo.pwszProvName = MS_ENHANCED_PROV_W;
+    legacyInfo.dwProvType = PROV_RSA_FULL;
+    legacyInfo.dwKeySpec = AT_KEYEXCHANGE;
+
+    ctx = pReal(hProv, pSubjectIssuerBlob, dwFlags & ~CERT_CREATE_SELFSIGN_NO_KEY_INFO,
+                &legacyInfo, pSignatureAlgorithm, pStartTime, pEndTime, pExtensions);
+
+    CryptReleaseContext(hProv, 0);
+    return ctx;
+}
