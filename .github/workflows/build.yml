@@ -1,4 +1,4 @@
-name: Build crypt32.dll shim
+name: Build crypt32.dll and secur32.dll shims
 
 on:
   push:
@@ -20,51 +20,59 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 
-      - name: Generate self-contained forwarders
+      - name: Generate self-contained forwarders and compile DLLs
         run: |
-          echo "LIBRARY crypt32.dll" > crypt32_shim.def
-          echo "EXPORTS" >> crypt32_shim.def
-          echo "  CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" >> crypt32_shim.def
+          build_shim() {
+            DLL_NAME=$1
+            LIB_PATH=$2
+            SHIM_C=$3
+            INTERCEPT_FN=$4
+            SHIM_FN=$5
+            EXTRA_LIBS=$6
 
-          x86_64-w64-mingw32-objdump -t /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
-            grep "__imp_" | \
-            sed 's/.*__imp_//' | \
-            grep -E "^[A-Za-z0-9_]+$" | \
-            grep -v "^CertCreateSelfSignCertificate$" | \
-            sort -u > exports.txt
+            echo "LIBRARY ${DLL_NAME}.dll" > ${DLL_NAME}.def
+            echo "EXPORTS" >> ${DLL_NAME}.def
+            echo "  ${INTERCEPT_FN}=${SHIM_FN}" >> ${DLL_NAME}.def
 
-          COUNT=$(wc -l < exports.txt)
+            x86_64-w64-mingw32-objdump -t "$LIB_PATH" | \
+              grep "__imp_" | \
+              sed 's/.*__imp_//' | \
+              grep -E "^[A-Za-z0-9_]+$" | \
+              grep -v "^${INTERCEPT_FN}$" | \
+              sort -u > ${DLL_NAME}_exports.txt
 
-          cat << EOF > forwarders.c
+            COUNT=$(wc -l < ${DLL_NAME}_exports.txt)
+
+            cat << EOF > ${DLL_NAME}_fwd.c
           #define WIN32_LEAN_AND_MEAN
           #include <windows.h>
 
-          void *fwd_table[$COUNT];
-          static const char *fwd_names[$COUNT] = {
+          void *${DLL_NAME}_table[$COUNT];
+          static const char *${DLL_NAME}_names[$COUNT] = {
           EOF
 
-          awk '{print "    \"" $1 "\","}' exports.txt >> forwarders.c
-          echo "};" >> forwarders.c
+            awk '{print "    \"" $1 "\","}' ${DLL_NAME}_exports.txt >> ${DLL_NAME}_fwd.c
+            echo "};" >> ${DLL_NAME}_fwd.c
 
-          IDX=0
-          while read -r fn; do
-            echo "  $fn=fwd_$fn" >> crypt32_shim.def
-            cat << EOF >> forwarders.c
-          __attribute__((naked)) void fwd_$fn(void) {
-              __asm__ volatile ("jmp *fwd_table+$((IDX * 8))(%%rip)" ::: "memory");
+            IDX=0
+            while read -r fn; do
+              echo "  $fn=${DLL_NAME}_fwd_$fn" >> ${DLL_NAME}.def
+              cat << EOF >> ${DLL_NAME}_fwd.c
+          __attribute__((naked)) void ${DLL_NAME}_fwd_$fn(void) {
+              __asm__ volatile ("jmp *${DLL_NAME}_table+$((IDX * 8))(%%rip)" ::: "memory");
           }
           EOF
-            IDX=$((IDX + 1))
-          done < exports.txt
+              IDX=$((IDX + 1))
+            done < ${DLL_NAME}_exports.txt
 
-          cat << EOF >> forwarders.c
+            cat << EOF >> ${DLL_NAME}_fwd.c
           BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
               if (reason == DLL_PROCESS_ATTACH) {
                   DisableThreadLibraryCalls(hinst);
-                  HMODULE h = LoadLibraryW(L"C:\\\\windows\\\\system32\\\\crypt32.dll");
+                  HMODULE h = LoadLibraryW(L"C:\\\\windows\\\\system32\\\\${DLL_NAME}.dll");
                   if (h) {
                       for (int i = 0; i < $COUNT; i++) {
-                          fwd_table[i] = (void*)GetProcAddress(h, fwd_names[i]);
+                          ${DLL_NAME}_table[i] = (void*)GetProcAddress(h, ${DLL_NAME}_names[i]);
                       }
                   }
               }
@@ -72,15 +80,17 @@ jobs:
           }
           EOF
 
+            x86_64-w64-mingw32-gcc -shared -O2 -s -Wno-incompatible-pointer-types \
+              "$SHIM_C" ${DLL_NAME}_fwd.c ${DLL_NAME}.def -o ${DLL_NAME}.dll $EXTRA_LIBS
+          }
 
-      - name: Compile crypt32.dll
-        run: |
-          x86_64-w64-mingw32-gcc -shared -O2 -s -Wno-incompatible-pointer-types \
-            crypt32_shim.c forwarders.c crypt32_shim.def -o crypt32.dll -ladvapi32
-
+          build_shim "crypt32" "/usr/x86_64-w64-mingw32/lib/libcrypt32.a" "crypt32_shim.c" "CertCreateSelfSignCertificate" "Shim_CertCreateSelfSignCertificate" "-ladvapi32"
+          build_shim "secur32" "/usr/x86_64-w64-mingw32/lib/libsecur32.a" "secur32_shim.c" "AcquireCredentialsHandleW" "Shim_AcquireCredentialsHandleW" ""
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: crypt32-shim-win64
-          path: crypt32.dll
+          name: enum-linux-shims-win64
+          path: |
+            crypt32.dll
+            secur32.dll
