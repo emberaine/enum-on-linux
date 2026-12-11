@@ -37,6 +37,10 @@ static SSL_CTX *create_ephemeral_server_ctx(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) return NULL;
 
+    /* Clamp to TLS 1.2 so record sizes match Schannel StreamSizes (no TLS 1.3 Post-Handshake tickets) */
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);
+
     EVP_PKEY *pkey = EVP_RSA_gen(2048);
     if (!pkey) {
         SSL_CTX_free(ctx);
@@ -55,7 +59,7 @@ static SSL_CTX *create_ephemeral_server_ctx(void) {
     X509_gmtime_adj(X509_getm_notAfter(x509), 31536000L);
     X509_set_pubkey(x509, pkey);
 
-    X509_NAME *name = X509_get_subject_name(x509);
+    X509_NAME *name = (X509_NAME *)X509_get_subject_name(x509);
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char *)"localhost", -1, -1, 0);
     X509_set_issuer_name(x509, name);
     X509_sign(x509, pkey, EVP_sha256());
@@ -118,7 +122,7 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
             if (!sctx) return SEC_E_INSUFFICIENT_MEMORY;
             sctx->ssl = SSL_new(ctx);
             BIO *app_bio = NULL;
-            BIO_new_bio_pair(&app_bio, 0, &sctx->net_bio, 0);
+            BIO_new_bio_pair(&app_bio, 65536, &sctx->net_bio, 65536);
             SSL_set_bio(sctx->ssl, app_bio, app_bio);
             SSL_set_accept_state(sctx->ssl);
         }
@@ -153,6 +157,15 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
             }
         }
 
+        /* Report any leftover post-handshake bytes via SECBUFFER_EXTRA */
+        PSecBuffer extraBuf = find_buf(pInput, SECBUFFER_EMPTY);
+        size_t leftover = BIO_ctrl_pending(sctx->net_bio);
+        if ((hs == 1 || SSL_is_init_finished(sctx->ssl)) && leftover > 0 && extraBuf) {
+            extraBuf->BufferType = SECBUFFER_EXTRA;
+            extraBuf->cbBuffer = (ULONG)leftover;
+            BIO_reset(sctx->net_bio);
+        }
+
         if (pfContextAttr) *pfContextAttr = fContextReq;
         if (ptsExpiry) {
             ptsExpiry->LowPart = 0xFFFFFFFF;
@@ -183,37 +196,56 @@ SECURITY_STATUS SEC_ENTRY Shim_DecryptMessage(
         PSecBuffer dataBuf = find_buf(pMessage, SECBUFFER_DATA);
         if (!dataBuf || !dataBuf->pvBuffer || dataBuf->cbBuffer == 0) return SEC_E_INCOMPLETE_MESSAGE;
 
-        BIO_write(sctx->net_bio, dataBuf->pvBuffer, (int)dataBuf->cbBuffer);
+        BYTE *origPtr = (BYTE *)dataBuf->pvBuffer;
+        ULONG origLen = dataBuf->cbBuffer;
 
-        BYTE *tmp = (BYTE *)HeapAlloc(GetProcessHeap(), 0, dataBuf->cbBuffer + 4096);
+        BIO_write(sctx->net_bio, origPtr, (int)origLen);
+
+        BYTE *tmp = (BYTE *)HeapAlloc(GetProcessHeap(), 0, origLen + 4096);
         if (!tmp) return SEC_E_INSUFFICIENT_MEMORY;
 
         int total = 0;
         for (;;) {
-            int n = SSL_read(sctx->ssl, tmp + total, (int)(dataBuf->cbBuffer + 4096 - total));
+            int n = SSL_read(sctx->ssl, tmp + total, (int)(origLen + 4096 - total));
             if (n > 0) total += n;
             else break;
         }
 
+        size_t leftover = BIO_ctrl_pending(sctx->net_bio);
         if (total <= 0) {
             int err = SSL_get_error(sctx->ssl, total);
             HeapFree(GetProcessHeap(), 0, tmp);
+            /* Restore unconsumed bytes if incomplete TLS record */
+            if (leftover > 0) BIO_reset(sctx->net_bio);
             if (err == SSL_ERROR_ZERO_RETURN) return SEC_I_CONTEXT_EXPIRED;
             return SEC_E_INCOMPLETE_MESSAGE;
         }
 
-        CopyMemory(dataBuf->pvBuffer, tmp, total);
+        if ((ULONG)total > origLen) total = (int)origLen;
+        CopyMemory(origPtr, tmp, total);
         dataBuf->cbBuffer = (ULONG)total;
         HeapFree(GetProcessHeap(), 0, tmp);
 
-        /* Mark any remaining stream buffers empty so caller reads only SECBUFFER_DATA */
+        /* Clear stream headers/trailers and report any trailing unread TLS record in SECBUFFER_EXTRA */
+        PSecBuffer extraSlot = NULL;
         for (ULONG i = 0; i < pMessage->cBuffers; i++) {
             ULONG t = pMessage->pBuffers[i].BufferType & ~SECBUFFER_ATTRMASK;
             if (t == SECBUFFER_STREAM_HEADER || t == SECBUFFER_STREAM_TRAILER) {
                 pMessage->pBuffers[i].cbBuffer = 0;
                 pMessage->pBuffers[i].BufferType = SECBUFFER_EMPTY;
             }
+            if ((pMessage->pBuffers[i].BufferType & ~SECBUFFER_ATTRMASK) == SECBUFFER_EMPTY && !extraSlot) {
+                extraSlot = &pMessage->pBuffers[i];
+            }
         }
+
+        if (leftover > 0 && leftover <= origLen && extraSlot) {
+            extraSlot->BufferType = SECBUFFER_EXTRA;
+            extraSlot->pvBuffer = origPtr + (origLen - (ULONG)leftover);
+            extraSlot->cbBuffer = (ULONG)leftover;
+            BIO_reset(sctx->net_bio);
+        }
+
         if (pfQOP) *pfQOP = 0;
         return SEC_E_OK;
     }
@@ -247,7 +279,7 @@ SECURITY_STATUS SEC_ENTRY Shim_EncryptMessage(
         if (!enc) return SEC_E_INSUFFICIENT_MEMORY;
         int n = BIO_read(sctx->net_bio, enc, (int)pending);
 
-        /* Pack TLS ciphertext across header/data/trailer buffers in-place */
+        /* Safely distribute ciphertext across Header, Data, and Trailer without overflowing any buffer */
         int pos = 0;
         if (hdrBuf && hdrBuf->pvBuffer && hdrBuf->cbBuffer > 0) {
             int copy = (n - pos < (int)hdrBuf->cbBuffer) ? (n - pos) : (int)hdrBuf->cbBuffer;
@@ -255,15 +287,22 @@ SECURITY_STATUS SEC_ENTRY Shim_EncryptMessage(
             hdrBuf->cbBuffer = (ULONG)copy;
             pos += copy;
         }
-        if (dataBuf->pvBuffer && pos < n) {
-            int copy = n - pos;
+        if (dataBuf->pvBuffer && dataBuf->cbBuffer > 0 && pos < n) {
+            int copy = (n - pos < (int)dataBuf->cbBuffer) ? (n - pos) : (int)dataBuf->cbBuffer;
             CopyMemory(dataBuf->pvBuffer, enc + pos, copy);
             dataBuf->cbBuffer = (ULONG)copy;
             pos += copy;
         } else {
             dataBuf->cbBuffer = 0;
         }
-        if (trlBuf) trlBuf->cbBuffer = 0;
+        if (trlBuf && trlBuf->pvBuffer && trlBuf->cbBuffer > 0 && pos < n) {
+            int copy = (n - pos < (int)trlBuf->cbBuffer) ? (n - pos) : (int)trlBuf->cbBuffer;
+            CopyMemory(trlBuf->pvBuffer, enc + pos, copy);
+            trlBuf->cbBuffer = (ULONG)copy;
+            pos += copy;
+        } else if (trlBuf) {
+            trlBuf->cbBuffer = 0;
+        }
 
         HeapFree(GetProcessHeap(), 0, enc);
         return SEC_E_OK;
