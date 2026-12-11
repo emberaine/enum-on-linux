@@ -1,0 +1,42 @@
+name: Build crypt32.dll shim
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Generate export definition file
+        run: |
+          echo "LIBRARY crypt32.dll" > crypt32_shim.def
+          echo "EXPORTS" >> crypt32_shim.def
+          echo "  CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" >> crypt32_shim.def
+          x86_64-w64-mingw32-nm -g --defined-only /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
+            awk '/ T / {print $3}' | \
+            grep -v "^CertCreateSelfSignCertificate$" | \
+            sort -u | \
+            awk '{print "  " $1 "=C:\\windows\\system32\\crypt32." $1}' >> crypt32_shim.def
+
+      - name: Compile crypt32.dll
+        run: |
+          x86_64-w64-mingw32-gcc -shared -O2 -s crypt32_shim.c crypt32_shim.def -o crypt32.dll -ladvapi32
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypt32-shim-win64
+          path: crypt32.dll
