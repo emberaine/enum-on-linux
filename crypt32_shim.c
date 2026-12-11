@@ -53,7 +53,7 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
     }
     CryptDestroyKey(hKey);
 
-    WCHAR provBuf[] = L"Microslop Enhanced Cryptographic Provider v1.0";
+    WCHAR provBuf[] = L"Microsoft Enhanced Cryptographic Provider v1.0";
     
     CRYPT_KEY_PROV_INFO legacyInfo;
     ZeroMemory(&legacyInfo, sizeof(legacyInfo));
