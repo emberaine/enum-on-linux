@@ -20,24 +20,44 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 
-      - name: Generate export definition file
+      - name: Generate self-contained forwarders
         run: |
           echo "LIBRARY crypt32.dll" > crypt32_shim.def
           echo "EXPORTS" >> crypt32_shim.def
           echo "  CertCreateSelfSignCertificate=Shim_CertCreateSelfSignCertificate" >> crypt32_shim.def
+
+          cat << 'EOF' > forwarders.c
+          #define WIN32_LEAN_AND_MEAN
+          #include <windows.h>
+
+          static HMODULE get_real_crypt32(void) {
+              static HMODULE h = NULL;
+              if (!h) h = LoadLibraryW(L"C:\\windows\\system32\\crypt32.dll");
+              return h;
+          }
+          EOF
+
           x86_64-w64-mingw32-objdump -t /usr/x86_64-w64-mingw32/lib/libcrypt32.a | \
             grep "__imp_" | \
             sed 's/.*__imp_//' | \
             grep -E "^[A-Za-z0-9_]+$" | \
             grep -v "^CertCreateSelfSignCertificate$" | \
-            sort -u | \
-            awk '{print "  " $1 "=C:\\windows\\system32\\crypt32." $1}' >> crypt32_shim.def
-
-
+            sort -u | while read -r fn; do
+              echo "  $fn=fwd_$fn" >> crypt32_shim.def
+              cat << EOF >> forwarders.c
+          __attribute__((naked)) void fwd_$fn(void) {
+              static void *fn_ptr = NULL;
+              if (!fn_ptr) fn_ptr = (void*)GetProcAddress(get_real_crypt32(), "$fn");
+              __asm__ volatile ("jmp *%0" : : "r"(fn_ptr));
+          }
+          EOF
+            done
 
       - name: Compile crypt32.dll
         run: |
-          x86_64-w64-mingw32-gcc -shared -O2 -s crypt32_shim.c crypt32_shim.def -o crypt32.dll -ladvapi32
+          x86_64-w64-mingw32-gcc -shared -O2 -s -Wno-incompatible-pointer-types \
+            crypt32_shim.c forwarders.c crypt32_shim.def -o crypt32.dll -ladvapi32
+
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
