@@ -66,7 +66,20 @@ PCCERT_CONTEXT WINAPI Shim_CertCreateSelfSignCertificate(
         return NULL;
     }
 
+    typedef BOOL (WINAPI *PFN_CertSetCertificateContextProperty)(PCCERT_CONTEXT, DWORD, DWORD, const void*);
+    PFN_CertSetCertificateContextProperty pSetProp =
+        (PFN_CertSetCertificateContextProperty)GetProcAddress(hReal, "CertSetCertificateContextProperty");
+    if (pSetProp) {
+        WCHAR provBuf[] = L"Microsoft Enhanced RSA and AES Cryptographic Provider";
+        CRYPT_KEY_PROV_INFO kpi;
+        ZeroMemory(&kpi, sizeof(kpi));
+        kpi.pwszContainerName = container;
+        kpi.pwszProvName = provBuf;
+        kpi.dwProvType = PROV_RSA_AES;
+        kpi.dwKeySpec = AT_KEYEXCHANGE;
+        pSetProp(ctx, CERT_KEY_PROV_INFO_PROP_ID, 0, &kpi);
+    }
+
     CryptReleaseContext(hProv, 0);
     return ctx;
 }
-
