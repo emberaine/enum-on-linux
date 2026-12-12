@@ -159,11 +159,13 @@ SECURITY_STATUS SEC_ENTRY Shim_AcceptSecurityContext(
 
         PSecBuffer extraBuf = find_buf(pInput, SECBUFFER_EMPTY);
         size_t leftover = BIO_ctrl_pending(sctx->net_bio);
-        if ((hs == 1 || SSL_is_init_finished(sctx->ssl)) && leftover > 0 && extraBuf) {
+        if ((hs == 1 || SSL_is_init_finished(sctx->ssl)) && leftover > 0 && extraBuf && inTok && inTok->pvBuffer && leftover <= inTok->cbBuffer) {
             extraBuf->BufferType = SECBUFFER_EXTRA;
-            extraBuf->cbBuffer = (ULONG)leftover;
-            BIO_reset(sctx->net_bio);
+            extraBuf->pvBuffer = (BYTE *)inTok->pvBuffer + (inTok->cbBuffer - (ULONG)leftover);
+            int drained = BIO_read(sctx->net_bio, extraBuf->pvBuffer, (int)leftover);
+            extraBuf->cbBuffer = (drained > 0) ? (ULONG)drained : 0;
         }
+
 
         if (pfContextAttr) *pfContextAttr = fContextReq;
         if (ptsExpiry) {
@@ -239,8 +241,8 @@ SECURITY_STATUS SEC_ENTRY Shim_DecryptMessage(
         if (leftover > 0 && leftover <= origLen && extraSlot) {
             extraSlot->BufferType = SECBUFFER_EXTRA;
             extraSlot->pvBuffer = origPtr + (origLen - (ULONG)leftover);
-            extraSlot->cbBuffer = (ULONG)leftover;
-            BIO_reset(sctx->net_bio);
+            int drained = BIO_read(sctx->net_bio, extraSlot->pvBuffer, (int)leftover);
+            extraSlot->cbBuffer = (drained > 0) ? (ULONG)drained : 0;
         }
 
         if (pfQOP) *pfQOP = 0;
@@ -338,9 +340,9 @@ SECURITY_STATUS SEC_ENTRY Shim_QueryContextAttributesW(
 {
     if (phContext && phContext->dwUpper == SHIM_MAGIC && ulAttribute == SECPKG_ATTR_STREAM_SIZES && pBuffer) {
         SecPkgContext_StreamSizes *sz = (SecPkgContext_StreamSizes *)pBuffer;
-        sz->cbHeader = 1024;
-        sz->cbTrailer = 1024;
-        sz->cbMaximumMessage = 65536;
+        sz->cbHeader = 13;
+        sz->cbTrailer = 16;
+        sz->cbMaximumMessage = 16384;
         sz->cBuffers = 4;
         sz->cbBlockSize = 16;
         return SEC_E_OK;
